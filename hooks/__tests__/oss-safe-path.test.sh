@@ -41,8 +41,10 @@ for bad in 'a/b' $'x\ny' 'Build' '../up'; do
     i=$((i + 1)); mkdir -p "$T/p2-$i"
     out=$(cd "$T/p2-$i" && HOME="$T/home" CLAUDE_PROJECT_DIR="$T/p2-$i" "$SH" "$ROOT/hooks/oss-log.sh" write "$bad" "msg" 2>&1 </dev/null); rc=$?
     created=$(cd "$T/p2-$i" && find .oss -mindepth 3 2>/dev/null | grep -v '/archive$' | grep -v 'session.log$' | tr '\n' ' ')
-    if [[ $rc -eq 0 && -z "$created" ]]; then pass "G2: oss-log.sh write refuses command name $(printf %q "$bad")"
-    else fail "G2: oss-log.sh write refuses command name $(printf %q "$bad")" "rc=$rc created=[$created] out=$out"; fi
+    # oss-log-g2: the global ~/.oss fallback (taken when the project does not validate) must stay empty too
+    gcreated=$(find "$T/home/.oss/logs" -type f ! -name session.log 2>/dev/null | tr '\n' ' ')
+    if [[ $rc -eq 0 && -z "$created" && -z "$gcreated" && "$out" == *"invalid command name refused"* ]]; then pass "G2: oss-log.sh write refuses command name $(printf %q "$bad")"
+    else fail "G2: oss-log.sh write refuses command name $(printf %q "$bad")" "rc=$rc created=[$created] global=[$gcreated] out=$out"; fi
 done
 mkdir -p "$T/p2"
 (cd "$T/p2" && HOME="$T/home" CLAUDE_PROJECT_DIR="$T/p2" "$SH" "$ROOT/hooks/oss-log.sh" write custom-cmd2 "hello" >/dev/null 2>&1 </dev/null)
