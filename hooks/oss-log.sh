@@ -22,15 +22,15 @@
 set -euo pipefail
 
 # The one bash guard for writes into a project's .oss (ADR-1). Absent helper = every
-# project-local write below is refused (fail closed); the global ~/.oss/logs fallback still works.
+# project-local write below is refused, and so is every command name (oss-log-g2 D1): fail closed.
 _OSS_LOG_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"; [[ "$_OSS_LOG_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _OSS_LOG_SCRIPT_DIR=.  # G10: no dirname fork
 if [[ -f "$_OSS_LOG_SCRIPT_DIR/oss-safe-path.sh" ]]; then source "$_OSS_LOG_SCRIPT_DIR/oss-safe-path.sh"; fi
 if ! declare -F oss_safe_target >/dev/null; then
     oss_safe_mkdir() { return 1; }
     oss_safe_target() { return 1; }
     oss_refuse_unsafe() { echo "oss: refusing unsafe .oss path ${1:-} (oss-safe-path.sh missing)" >&2; }
-    oss_valid_workflow_name() { return 1; }
 fi
+declare -F oss_valid_workflow_name >/dev/null || oss_valid_workflow_name() { return 1; }   # cut-short helper: refuse
 
 # Security: Validate project path to prevent path traversal attacks
 # Returns validated canonical path or empty string if invalid
@@ -123,9 +123,29 @@ oss_log_guard() {
     oss_refuse_unsafe "$1"
     return 1
 }
+# oss_log_read_ok <rel-under-project>: 0 when <rel> may be read or listed (always, for the global logs).
+# oss-log-g2 (CWE-59): no part of <rel> may be a link a cloned repo committed, and a file must be a plain file.
+oss_log_read_ok() {
+    [[ -z "$_OSS_LOG_PROJECT" ]] && return 0
+    local p="$_OSS_LOG_PROJECT" c IFS=/
+    for c in $1; do
+        p="$p/$c"
+        [[ -L "$p" ]] && { oss_refuse_unsafe "$1"; return 1; }
+    done
+    [[ -d "$p" ]] || oss_single_link "$p" || { oss_refuse_unsafe "$1"; return 1; }
+}
 case "${1:-}" in
     read|path|list|session|session-path|status|archives) _OSS_LOG_READONLY=1 ;;   # G8: create nothing (tail touches session.log: guarded)
     *) _OSS_LOG_READONLY="" ;;
+esac
+# oss-log-g2: these build "<session>/<name>.log" on every route (project, global ~/.oss, read-only), so a given name
+# must be a plain command name everywhere. An empty name is left to each verb's usage line (pick B).
+case "${1:-}" in
+    init|write|phase|tool|test|error|file|agent|progress|milestone|recovery|timeout|ironlaw|checklist|read|path)
+        if [[ -n "${2:-}" ]] && ! oss_valid_workflow_name "$2"; then
+            echo "oss-log: invalid command name refused (must match ^[a-z][a-z0-9-]{0,40}\$)" >&2
+            exit 0
+        fi ;;
 esac
 if [[ -n "$_OSS_LOG_READONLY" ]]; then
     :
@@ -636,6 +656,7 @@ case "$ACTION" in
             echo "Usage: oss-log.sh read <command>" >&2
             exit 1
         fi
+        oss_log_read_ok ".oss/logs/current-session/${COMMAND}.log" || exit 0
         LOG_FILE="$CURRENT_SESSION/${COMMAND}.log"
         if [[ -f "$LOG_FILE" ]]; then
             cat "$LOG_FILE"
@@ -666,6 +687,7 @@ case "$ACTION" in
 
     list)
         # List all logs in current session
+        oss_log_read_ok .oss/logs/current-session || exit 0
         if [[ -d "$CURRENT_SESSION" ]]; then
             ls -la "$CURRENT_SESSION"/*.log 2>/dev/null || echo "No logs in current session"
         else
@@ -675,6 +697,7 @@ case "$ACTION" in
 
     session)
         # Read the unified session log
+        oss_log_read_ok .oss/logs/current-session/session.log || exit 0
         if [[ -f "$UNIFIED_LOG" ]]; then
             cat "$UNIFIED_LOG"
         else
@@ -799,6 +822,7 @@ case "$ACTION" in
 
     archives)
         # List archived sessions
+        oss_log_read_ok .oss/logs/archive || exit 0
         echo "Archived Sessions:"
         if [[ -d "$ARCHIVE_DIR" ]]; then
             ls -lh "$ARCHIVE_DIR"/*.gz 2>/dev/null | awk '{print "  " $9 " (" $5 ")"}'
